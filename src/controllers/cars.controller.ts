@@ -11,6 +11,10 @@ import type { CarDetailsResponse, CarImageResponse, CarListResponse, CarResponse
 import { carUploadsDir, ensureDir, photoAbsolutePath, photoPublicUrl } from '../lib/uploads';
 import { HttpError } from '../middleware/error';
 
+const engineTypeSchema = z.enum(['gasoline', 'diesel', 'hybrid', 'electric']);
+const transmissionSchema = z.enum(['automatic', 'robot', 'cvt', 'manual']);
+const driveSchema = z.enum(['rear', 'front', 'awd']);
+
 const createCarSchema = z.object({
   make: z.string().min(1),
   model: z.string().min(1),
@@ -19,6 +23,11 @@ const createCarSchema = z.object({
   color: z.string().min(1).optional(),
   nickname: z.string().min(1).optional(),
   mileage: z.coerce.number().int().min(0),
+  engineType: engineTypeSchema,
+  transmission: transmissionSchema,
+  drive: driveSchema,
+  displacement: z.coerce.number().min(0.2).max(10),
+  power: z.coerce.number().int().min(30).max(5000),
 });
 
 const updateCarSchema = z
@@ -97,6 +106,11 @@ export async function createCar(req: Request, res: Response, next: NextFunction)
         color: data.color,
         nickname: data.nickname,
         mileage: data.mileage,
+        engineType: data.engineType,
+        transmission: data.transmission,
+        drive: data.drive,
+        displacement: data.displacement,
+        power: data.power,
         userId: req.user!.id,
       },
     });

@@ -100,10 +100,12 @@ Face ID живёт только на iPhone. Бэкенд выдаёт JWT; те
 | Метод | Путь | Auth | Описание |
 |-------|------|------|----------|
 | GET | `/cars` | JWT | Список машин пользователя |
-| POST | `/cars` | JWT | Добавить машину `{ make, model, vin?, year?, color?, nickname? }` → `{ car }` с `id`, `userId` и полями |
+| POST | `/cars` | JWT | Добавить машину `{ make, model, mileage, engineType, transmission, drive, displacement, power, vin?, year?, color?, nickname? }` → `{ car }`. Силовой агрегат задаётся только здесь |
 | GET | `/cars/:id` | JWT | Одна машина |
 | PATCH | `/cars/:id` | JWT | Обновить |
 | DELETE | `/cars/:id` | JWT | Удалить |
+
+`POST /cars` требует `engineType` (`gasoline` | `diesel` | `hybrid` | `electric`), `transmission` (`automatic` | `robot` | `cvt` | `manual`), `drive` (`rear` | `front` | `awd`), `displacement` (число от 0.2 до 10) и `power` (целое от 30 до 5000). `PATCH` эти поля не принимает.
 
 ### Services (история обслуживания)
 

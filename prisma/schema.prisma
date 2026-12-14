@@ -44,6 +44,11 @@ model Car {
   color     String?
   nickname  String?
   mileage       Int?
+  engineType    EngineType?
+  transmission  Transmission?
+  drive         DriveType?
+  displacement  Float?
+  power         Int?
   imageFilename String?
 
   createdAt DateTime @default(now())
@@ -71,6 +76,26 @@ model CarPhoto {
 
   @@index([carId])
   @@index([carId, createdAt])
+}
+
+enum EngineType {
+  gasoline
+  diesel
+  hybrid
+  electric
+}
+
+enum Transmission {
+  automatic
+  robot
+  cvt
+  manual
+}
+
+enum DriveType {
+  rear
+  front
+  awd
 }
 
 enum ServiceStatus {
