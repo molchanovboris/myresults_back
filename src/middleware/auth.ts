@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 
-import { verifyToken } from '../lib/jwt';
+import { isEmailAllowed } from '../lib/config';
+import { verifyToken, type JwtPayload } from '../lib/jwt';
 import { prisma } from '../lib/prisma';
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
@@ -12,18 +13,26 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
 
+  let payload: JwtPayload;
   try {
-    const payload = verifyToken(token);
+    payload = verifyToken(token);
+  } catch {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+
+  try {
     const user = await prisma.user.findUnique({ where: { id: payload.userId } });
 
-    if (!user) {
+    if (!user || !isEmailAllowed(user.email)) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
 
     req.user = user;
     next();
-  } catch {
-    res.status(401).json({ error: 'Unauthorized' });
+  } catch (err) {
+    // A database failure must not look like an invalid token: the app drops its saved session on 401.
+    next(err);
   }
 }

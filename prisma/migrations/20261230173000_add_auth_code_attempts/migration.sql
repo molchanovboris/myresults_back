@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "AuthCode" ADD COLUMN "attempts" INTEGER NOT NULL DEFAULT 0;

@@ -4,6 +4,19 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+const isProduction = process.env.NODE_ENV === 'production';
+
+const allowedEmails = new Set(
+  (process.env.ALLOWED_EMAILS ?? '')
+    .split(',')
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean),
+);
+
+if (isProduction && allowedEmails.size === 0) {
+  throw new Error('ALLOWED_EMAILS must be set in production');
+}
+
 export const config = {
   port: Number(process.env.PORT) || 3000,
   databaseUrl: process.env.DATABASE_URL ?? '',
@@ -17,3 +30,8 @@ export const config = {
   groqModel: process.env.GROQ_MODEL ?? 'openai/gpt-oss-120b',
   uploadsDir: process.env.UPLOADS_DIR ?? path.join(process.cwd(), 'uploads'),
 };
+
+/** An empty list allows everyone; that is only possible outside production. */
+export function isEmailAllowed(email: string) {
+  return allowedEmails.size === 0 || allowedEmails.has(email.toLowerCase());
+}
