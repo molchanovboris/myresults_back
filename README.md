@@ -116,12 +116,19 @@ Face ID живёт только на iPhone. Бэкенд выдаёт JWT; те
 | GET | `/cars/:carId/services?status=all\|planned\|completed` | JWT | Список + `totalCost` / `latestMileage` только по `completed` |
 | POST | `/cars/:carId/services` | JWT | План или сразу выполненное (см. ниже) |
 | GET | `/cars/:carId/services/:serviceId` | JWT | Одна запись |
-| PATCH | `/cars/:carId/services/:serviceId` | JWT | Обновить / закрыть план (`status: completed` + факт. поля) |
+| PATCH | `/cars/:carId/services/:serviceId` | JWT | Обновить запись |
+| POST | `/cars/:carId/services/:serviceId/complete` | JWT | Закрыть план: `{ mileage, laborCost, items }` |
 | DELETE | `/cars/:carId/services/:serviceId` | JWT | Удалить |
+| POST | `/cars/:carId/services/plans` | JWT | Несколько планов сразу: `{ plans: [{ title, recommendedMileage, notes? }] }` (до 50) → `{ services }`. Дубли по названию и пробегу пропускаются |
+| POST | `/cars/:carId/advice` | JWT | Чат с советником: `{ question?, history? }` → `{ summary, recommendations: [{ title, recommendedMileage, reason }] }` (до 40) |
 
-План: `{ "status": "planned", "title": "Замена масла", "recommendedMileage": 95000 }`  
-Выполнено: `{ "status": "completed", "title": "...", "mileage": 94800, "cost": 8200, "performedAt": "2026-11-15", "recommendedMileage": 95000 }`  
-Закрыть план: `PATCH` `{ "status": "completed", "mileage": 94800, "cost": 8200, "performedAt": "2026-11-15" }`
+План: `{ "status": "planned", "title": "Замена масла", "recommendedMileage": 95000, "notes": "..." }`  
+Правка плана: `PATCH` `{ title?, recommendedMileage?, notes? }`, `notes: null` очищает комментарий.  
+Выполнено: `{ "kind": "maintenance", "mileage": 94800, "laborCost": 3000, "items": [{ "name": "Масло", "quantity": 1, "price": 5200 }] }`
+
+`history` в `/advice` — до 10 прошлых сообщений: `{ role: 'user', content }` или `{ role: 'assistant', content, recommendations: [{ title, recommendedMileage }] }`. Сервер переписку не хранит.
+
+Текущий пробег — максимум из `car.mileage` и пробега выполненных записей. `recommendedMileage` плана при создании и изменении не может быть меньше текущего. Выполненная запись с большим пробегом поднимает `car.mileage`.
 
 ### Photos
 

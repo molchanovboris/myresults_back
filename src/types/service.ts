@@ -23,7 +23,7 @@ export type ServiceRecordResponse = Omit<ServiceRecord, 'cost' | 'laborCost'> & 
 
 export type ServiceSummary = Pick<
   ServiceRecord,
-  'id' | 'status' | 'title' | 'kind' | 'recommendedMileage' | 'mileage' | 'performedAt'
+  'id' | 'status' | 'title' | 'kind' | 'recommendedMileage' | 'mileage' | 'performedAt' | 'notes'
 > & {
   cost: number | null;
 };
@@ -40,4 +40,19 @@ export type ServiceDetailsResponse = {
 
 export type ServiceResponse = {
   service: ServiceRecord;
+};
+
+export type ServicePlanBatchResponse = {
+  services: ServiceRecordResponse[];
+};
+
+export type AdviceRecommendation = {
+  title: string;
+  recommendedMileage: number;
+  reason: string;
+};
+
+export type AdviceResponse = {
+  summary: string;
+  recommendations: AdviceRecommendation[];
 };

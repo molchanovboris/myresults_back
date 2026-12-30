@@ -3,6 +3,8 @@ import { NextFunction, Request, Response } from 'express';
 import fs from 'fs/promises';
 import { z } from 'zod';
 
+import { assertPlannedMileage, MAX_MILEAGE, raiseCarMileage, requireCurrentMileage } from '../lib/mileage';
+import { planKey } from '../lib/plan-key';
 import { prisma } from '../lib/prisma';
 import { serviceInvoiceAbsolutePath, serviceInvoicePublicUrl } from '../lib/uploads';
 import { HttpError } from '../middleware/error';
@@ -10,8 +12,8 @@ import type {
   ServiceDetailsResponse,
   ServiceInvoiceResponse,
   ServiceListResponse,
+  ServicePlanBatchResponse,
   ServiceRecordResponse,
-  ServiceResponse,
 } from '../types';
 
 const serviceItemSchema = z.object({
@@ -37,6 +39,63 @@ const createServiceSchema = z
       });
     }
   });
+
+const planTitleSchema = z.string().trim().min(1).max(200);
+const planMileageSchema = z.number().int().min(0).max(MAX_MILEAGE);
+const planNotesSchema = z
+  .string()
+  .trim()
+  .max(1000)
+  .nullish()
+  .transform((notes) => (notes === undefined ? undefined : notes || null));
+
+const createPlanSchema = z.object({
+  status: z.literal('planned'),
+  title: planTitleSchema,
+  recommendedMileage: planMileageSchema,
+  notes: planNotesSchema,
+});
+
+const createPlanBatchSchema = z.object({
+  plans: z.array(createPlanSchema.omit({ status: true })).min(1).max(50),
+});
+
+const updatePlanSchema = z
+  .object({
+    title: planTitleSchema.optional(),
+    recommendedMileage: planMileageSchema.optional(),
+    notes: planNotesSchema,
+  })
+  .strict();
+
+const completeServiceSchema = z.object({
+  mileage: z.coerce.number().int().min(0).max(MAX_MILEAGE),
+  laborCost: z.coerce.number().min(0),
+  items: z.array(serviceItemSchema).min(1),
+});
+
+function serviceCompletion(
+  mileage: number,
+  laborCost: number,
+  input: z.infer<typeof serviceItemSchema>[],
+) {
+  const items = input.map((item, position) => ({
+    name: item.name,
+    quantity: item.quantity,
+    price: item.price,
+    position,
+  }));
+  const partsTotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+
+  return {
+    status: 'completed' as const,
+    mileage,
+    laborCost,
+    cost: laborCost + partsTotal,
+    performedAt: new Date(),
+    items: { create: items },
+  };
+}
 
 function serviceTitle(kind: 'maintenance' | 'repair', mileage: number, repair?: string) {
   if (kind === 'maintenance') {
@@ -179,6 +238,7 @@ export async function listServices(req: Request, res: Response, next: NextFuncti
         cost: true,
         mileage: true,
         performedAt: true,
+        notes: true,
       },
     });
 
@@ -191,6 +251,7 @@ export async function listServices(req: Request, res: Response, next: NextFuncti
       cost: record.cost == null ? null : toNumber(record.cost),
       mileage: record.mileage,
       performedAt: record.performedAt,
+      notes: record.notes,
     }));
 
     const completed = services.filter((record) => record.status === 'completed');
@@ -210,38 +271,142 @@ export async function listServices(req: Request, res: Response, next: NextFuncti
 export async function createService(req: Request, res: Response, next: NextFunction) {
   try {
     const carId = z.string().min(1).parse(req.params.carId);
-    await getOwnedCar(carId, req.user!.id);
+    const car = await getOwnedCar(carId, req.user!.id);
+
+    if (req.body?.status === 'planned') {
+      const plan = createPlanSchema.parse(req.body);
+      await assertPlannedMileage(car, plan.recommendedMileage);
+
+      const planned = await prisma.serviceRecord.create({
+        data: {
+          carId,
+          status: 'planned',
+          kind: 'maintenance',
+          title: plan.title,
+          recommendedMileage: plan.recommendedMileage,
+          notes: plan.notes ?? null,
+        },
+        include: serviceInclude,
+      });
+
+      const planBody: ServiceDetailsResponse = { service: serializeService(planned) };
+      res.status(201).json(planBody);
+      return;
+    }
 
     const data = createServiceSchema.parse(req.body);
     const title = serviceTitle(data.kind, data.mileage, data.repair);
-    const items = data.items.map((item, position) => ({
-      name: item.name,
-      quantity: item.quantity,
-      price: item.price,
-      position,
-    }));
-    const partsTotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-    const totalCost = data.laborCost + partsTotal;
 
-    const service = await prisma.serviceRecord.create({
-      data: {
-        carId,
-        status: 'completed',
-        kind: data.kind,
-        title,
-        mileage: data.mileage,
-        laborCost: data.laborCost,
-        cost: totalCost,
-        recommendedMileage: data.kind === 'maintenance' ? data.mileage : undefined,
-        performedAt: new Date(),
-        notes: data.kind === 'repair' ? data.repair : undefined,
-        items: { create: items },
-      },
-      include: serviceInclude,
+    const service = await prisma.$transaction(async (tx) => {
+      const created = await tx.serviceRecord.create({
+        data: {
+          carId,
+          kind: data.kind,
+          title,
+          recommendedMileage: data.kind === 'maintenance' ? data.mileage : undefined,
+          notes: data.kind === 'repair' ? data.repair : undefined,
+          ...serviceCompletion(data.mileage, data.laborCost, data.items),
+        },
+        include: serviceInclude,
+      });
+      await raiseCarMileage(tx, carId, data.mileage);
+      return created;
     });
 
     const body: ServiceDetailsResponse = { service: serializeService(service) };
     res.status(201).json(body);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** Создаёт несколько планов сразу. Уже запланированные работы с тем же пробегом пропускаются. */
+export async function createServicePlans(req: Request, res: Response, next: NextFunction) {
+  try {
+    const carId = z.string().min(1).parse(req.params.carId);
+    const car = await getOwnedCar(carId, req.user!.id);
+    const { plans } = createPlanBatchSchema.parse(req.body);
+
+    const current = await requireCurrentMileage(car);
+    if (plans.some((plan) => plan.recommendedMileage < current)) {
+      throw new HttpError(400, `Planned mileage cannot be less than ${current} km`);
+    }
+
+    const created = await prisma.$transaction(async (tx) => {
+      const existing = await tx.serviceRecord.findMany({
+        where: { carId, status: 'planned' },
+        select: { title: true, recommendedMileage: true },
+      });
+      const seen = new Set(existing.map((plan) => planKey(plan.title, plan.recommendedMileage)));
+      const fresh = plans.filter((plan) => {
+        const key = planKey(plan.title, plan.recommendedMileage);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (fresh.length === 0) return [];
+
+      return tx.serviceRecord.createManyAndReturn({
+        data: fresh.map((plan) => ({
+          carId,
+          status: 'planned' as const,
+          kind: 'maintenance' as const,
+          title: plan.title,
+          recommendedMileage: plan.recommendedMileage,
+          notes: plan.notes ?? null,
+        })),
+      });
+    });
+
+    const body: ServicePlanBatchResponse = {
+      services: created.map((plan) => serializeService({ ...plan, items: [], invoices: [] })),
+    };
+    res.status(201).json(body);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** Закрывает план: та же запись становится выполненной, название и комментарий сохраняются. */
+export async function completeService(req: Request, res: Response, next: NextFunction) {
+  try {
+    const carId = z.string().min(1).parse(req.params.carId);
+    const serviceId = z.string().min(1).parse(req.params.serviceId);
+    await getOwnedCar(carId, req.user!.id);
+
+    const data = completeServiceSchema.parse(req.body);
+    const existing = await prisma.serviceRecord.findFirst({
+      where: { id: serviceId, carId },
+    });
+
+    if (!existing) {
+      throw new HttpError(404, 'Service record not found');
+    }
+
+    const service = await prisma.$transaction(async (tx) => {
+      // Условное обновление защищает от двойного закрытия одного плана.
+      const { count } = await tx.serviceRecord.updateMany({
+        where: { id: existing.id, status: 'planned' },
+        data: { status: 'completed' },
+      });
+      if (count === 0) {
+        throw new HttpError(409, 'Service is already completed');
+      }
+
+      const completed = await tx.serviceRecord.update({
+        where: { id: existing.id },
+        data: {
+          kind: existing.kind ?? 'maintenance',
+          ...serviceCompletion(data.mileage, data.laborCost, data.items),
+        },
+        include: serviceInclude,
+      });
+      await raiseCarMileage(tx, carId, data.mileage);
+      return completed;
+    });
+
+    const body: ServiceDetailsResponse = { service: serializeService(service) };
+    res.json(body);
   } catch (err) {
     next(err);
   }
@@ -273,7 +438,7 @@ export async function updateService(req: Request, res: Response, next: NextFunct
   try {
     const carId = z.string().min(1).parse(req.params.carId);
     const serviceId = z.string().min(1).parse(req.params.serviceId);
-    await getOwnedCar(carId, req.user!.id);
+    const car = await getOwnedCar(carId, req.user!.id);
 
     const existing = await prisma.serviceRecord.findFirst({
       where: { id: serviceId, carId },
@@ -287,7 +452,29 @@ export async function updateService(req: Request, res: Response, next: NextFunct
       throw new HttpError(400, 'Service items cannot be changed');
     }
 
+    if (existing.status === 'planned' && req.body?.status !== 'completed') {
+      const plan = updatePlanSchema.parse(req.body ?? {});
+      // Просроченный план можно править, пока его пробег не меняется.
+      if (plan.recommendedMileage != null && plan.recommendedMileage !== existing.recommendedMileage) {
+        await assertPlannedMileage(car, plan.recommendedMileage);
+      }
+
+      const updated = await prisma.serviceRecord.update({
+        where: { id: existing.id },
+        data: plan,
+        include: serviceInclude,
+      });
+
+      const planBody: ServiceDetailsResponse = { service: serializeService(updated) };
+      res.json(planBody);
+      return;
+    }
+
     const data = updateServiceSchema.parse(req.body);
+
+    if (existing.status === 'completed' && data.status === 'planned') {
+      throw new HttpError(400, 'Completed service cannot be moved back to plan');
+    }
 
     // Закрытие плана: status → completed требует факт. поля (уже в superRefine)
     if (data.status === 'completed' || existing.status === 'completed') {
@@ -306,12 +493,19 @@ export async function updateService(req: Request, res: Response, next: NextFunct
       }
     }
 
-    const service = await prisma.serviceRecord.update({
-      where: { id: existing.id },
-      data,
+    const service = await prisma.$transaction(async (tx) => {
+      const updated = await tx.serviceRecord.update({
+        where: { id: existing.id },
+        data,
+        include: serviceInclude,
+      });
+      if (data.mileage != null) {
+        await raiseCarMileage(tx, carId, data.mileage);
+      }
+      return updated;
     });
 
-    const body: ServiceResponse = { service };
+    const body: ServiceDetailsResponse = { service: serializeService(service) };
     res.json(body);
   } catch (err) {
     next(err);

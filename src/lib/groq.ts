@@ -3,7 +3,7 @@ import { config } from './config';
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 
 type ChatMessage = {
-  role: 'system' | 'user';
+  role: 'system' | 'user' | 'assistant';
   content: string;
 };
 
@@ -21,7 +21,8 @@ export class GroqError extends Error {
   }
 }
 
-export async function completeChat(messages: ChatMessage[]): Promise<string> {
+/** Запрашивает у модели ответ в виде JSON-объекта и возвращает его строкой. */
+export async function completeChatJson(messages: ChatMessage[]): Promise<string> {
   if (!config.groqApiKey) {
     throw new GroqError('Groq API key is not configured', 503);
   }
@@ -37,10 +38,13 @@ export async function completeChat(messages: ChatMessage[]): Promise<string> {
       body: JSON.stringify({
         model: config.groqModel,
         temperature: 0.3,
-        max_tokens: 700,
+        // У reasoning-моделей в этот лимит входят и скрытые рассуждения.
+        max_completion_tokens: 5000,
+        ...(config.groqModel.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}),
+        response_format: { type: 'json_object' },
         messages,
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(45_000),
     });
   } catch {
     throw new GroqError('Groq request failed', 502);
