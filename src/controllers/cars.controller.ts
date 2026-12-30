@@ -40,12 +40,35 @@ const updateCarSchema = z
   .strict();
 
 function publicCar(car: Car): PublicCar {
-  const { imageFilename: _imageFilename, ...rest } = car;
+  const { imageFilename: _imageFilename, listImageFilename: _listImageFilename, ...rest } = car;
   return rest;
 }
 
 function imageResponse(car: Pick<Car, 'id' | 'imageFilename'>): CarImageResponse | null {
   return car.imageFilename ? { url: photoPublicUrl(car.id, car.imageFilename) } : null;
+}
+
+async function writeStockImage(
+  car: { id: string; make: string; model: string; year: number; color: string | null },
+  view: 'side-right' | 'front-3-4',
+  previousFilename: string | null,
+) {
+  const stock = await fetchStockCarImage({
+    make: car.make,
+    model: car.model,
+    year: car.year,
+    color: car.color,
+    view,
+  });
+  if (!stock) return null;
+
+  const filename = `${createId()}${stock.extension}`;
+  ensureDir(carUploadsDir(car.id));
+  await fs.writeFile(photoAbsolutePath(car.id, filename), stock.buffer);
+  if (previousFilename && previousFilename !== filename) {
+    await fs.unlink(photoAbsolutePath(car.id, previousFilename)).catch(() => undefined);
+  }
+  return filename;
 }
 
 async function saveCarImage(car: {
@@ -55,29 +78,43 @@ async function saveCarImage(car: {
   year: number | null;
   color: string | null;
   imageFilename: string | null;
+  listImageFilename: string | null;
 }): Promise<CarImageResponse | null> {
   if (car.year == null) return null;
 
-  const stock = await fetchStockCarImage({
-    make: car.make,
-    model: car.model,
-    year: car.year,
-    color: car.color,
-  });
-  if (!stock) return null;
+  const source = { id: car.id, make: car.make, model: car.model, year: car.year, color: car.color };
+  const [imageFilename, listImageFilename] = await Promise.all([
+    writeStockImage(source, 'side-right', car.imageFilename),
+    writeStockImage(source, 'front-3-4', car.listImageFilename),
+  ]);
+  if (!imageFilename && !listImageFilename) return null;
 
-  const filename = `${createId()}${stock.extension}`;
-  ensureDir(carUploadsDir(car.id));
-  await fs.writeFile(photoAbsolutePath(car.id, filename), stock.buffer);
   await prisma.car.update({
     where: { id: car.id },
-    data: { imageFilename: filename },
+    data: {
+      ...(imageFilename ? { imageFilename } : {}),
+      ...(listImageFilename ? { listImageFilename } : {}),
+    },
   });
 
-  if (car.imageFilename && car.imageFilename !== filename) {
-    await fs.unlink(photoAbsolutePath(car.id, car.imageFilename)).catch(() => undefined);
-  }
+  return imageFilename ? { url: photoPublicUrl(car.id, imageFilename) } : null;
+}
 
+async function listImageFor(car: Car): Promise<CarImageResponse | null> {
+  if (car.listImageFilename) return imageResponse({ id: car.id, imageFilename: car.listImageFilename });
+  if (car.year == null) return imageResponse(car);
+
+  const filename = await writeStockImage(
+    { id: car.id, make: car.make, model: car.model, year: car.year, color: car.color },
+    'front-3-4',
+    null,
+  );
+  if (!filename) return imageResponse(car);
+
+  await prisma.car.update({
+    where: { id: car.id },
+    data: { listImageFilename: filename },
+  });
   return { url: photoPublicUrl(car.id, filename) };
 }
 
@@ -87,7 +124,11 @@ export async function listCars(req: Request, res: Response, next: NextFunction) 
       where: { userId: req.user!.id },
       orderBy: { createdAt: 'desc' },
     });
-    const body: CarListResponse = { cars: cars.map(publicCar) };
+    const body: CarListResponse = {
+      cars: await Promise.all(
+        cars.map(async (car) => ({ ...publicCar(car), image: await listImageFor(car) })),
+      ),
+    };
     res.json(body);
   } catch (err) {
     next(err);

@@ -1,13 +1,17 @@
 import type { Car } from '@prisma/client';
 
-export type PublicCar = Omit<Car, 'imageFilename'>;
+export type PublicCar = Omit<Car, 'imageFilename' | 'listImageFilename'>;
 
 export type CarImageResponse = {
   url: string;
 };
 
+export type CarListItem = PublicCar & {
+  image: CarImageResponse | null;
+};
+
 export type CarListResponse = {
-  cars: PublicCar[];
+  cars: CarListItem[];
 };
 
 export type CarDetailsResponse = {

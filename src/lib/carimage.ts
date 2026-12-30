@@ -17,6 +17,7 @@ export async function fetchStockCarImage(input: {
   model: string;
   year: number;
   color?: string | null;
+  view?: 'side-right' | 'front-3-4';
 }): Promise<StockCarImage | null> {
   if (!config.carImageApiKey) {
     return null;
@@ -26,7 +27,7 @@ export async function fetchStockCarImage(input: {
     make: input.make,
     model: input.model,
     year: String(input.year),
-    view: 'side-right',
+    view: input.view ?? 'side-right',
     format: 'webp',
     size: 'medium',
   });
